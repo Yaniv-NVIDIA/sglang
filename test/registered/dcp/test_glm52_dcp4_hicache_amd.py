@@ -67,6 +67,9 @@ class TestGLM52MXFP4DCP4MTPHiCacheEvicted(TestGLM52MXFP4DCP4MTPHiCache):
     """Same, with a device pool of a few sequences, so cached prefixes are
     evicted and the replays load their KV, index keys and draft KV from host."""
 
+    # Prompt + max_new_tokens must fit the 16384 logical KV slots, so the
+    # kit's default of 16000 new tokens would reject every GSM8K prompt.
+    gsm8k_max_new_tokens = 4096
     extra_server_args = DCP_ARGS + [
         "--max-total-tokens",
         "4096",
