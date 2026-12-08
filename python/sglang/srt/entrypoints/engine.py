@@ -605,11 +605,16 @@ class Engine(EngineScoreMixin, EngineBase):
         session_id: Optional[str] = None,
         *,
         cache_salt: Optional[Union[List[str], str]] = None,
+        data_parallel_rank: Optional[int] = None,
     ) -> Union[Dict, AsyncIterator[Dict]]:
         """
         The arguments of this function is the same as `sglang/srt/managers/io_struct.py::GenerateReqInput`.
         Please refer to `GenerateReqInput` for the documentation.
         """
+        # Dynamo 1.7 sends the legacy keyword. Keep the explicit new rank
+        # authoritative when a caller supplies both, as in SGLang 0.5.x.
+        if routed_dp_rank is None:
+            routed_dp_rank = data_parallel_rank
         routed_dp_rank = self._resolve_routed_dp_rank(routed_dp_rank)
 
         obj = GenerateReqInput(
