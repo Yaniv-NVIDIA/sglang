@@ -144,14 +144,16 @@ def _raw_direct_write_errno(directory: str, buf: torch.Tensor) -> Optional[int]:
         # The backend falls back for a buffer that cannot hold an aligned page.
         return errno.EINVAL
     path = os.path.join(directory, f".raw_probe.{os.getpid()}")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_DIRECT, 0o644)
+    fd = None
     try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_DIRECT, 0o644)
         os.pwrite(fd, block, 0)
     except OSError as e:
         return e.errno
     finally:
-        os.close(fd)
-        os.unlink(path)
+        if fd is not None:
+            os.close(fd)
+            os.unlink(path)
     return None
 
 
@@ -166,17 +168,18 @@ def _raw_direct_read_errno(directory: str, buf: torch.Tensor) -> Optional[int]:
         return errno.EINVAL
     path = os.path.join(directory, f".raw_probe.{os.getpid()}")
     # Seeded from page-aligned anonymous memory, so only the read tests ``buf``.
-    seed = mmap.mmap(-1, _PAGE_BYTES)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_DIRECT, 0o644)
-    try:
-        os.pwrite(fd, seed, 0)
-        os.preadv(fd, [block], 0)
-    except OSError as e:
-        return e.errno
-    finally:
-        os.close(fd)
-        os.unlink(path)
-        seed.close()
+    with mmap.mmap(-1, _PAGE_BYTES) as seed:
+        fd = None
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_DIRECT, 0o644)
+            os.pwrite(fd, seed, 0)
+            os.preadv(fd, [block], 0)
+        except OSError as e:
+            return e.errno
+        finally:
+            if fd is not None:
+                os.close(fd)
+                os.unlink(path)
     return None
 
 

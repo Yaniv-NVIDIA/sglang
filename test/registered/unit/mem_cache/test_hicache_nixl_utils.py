@@ -65,23 +65,14 @@ class TestNixlBackendInitParams(CustomTestCase):
             },
         )
 
-    def test_only_the_bool_repr_of_a_string_value_is_folded(self):
-        """An option value is an opaque case-sensitive string to NIXL, so folding
-        every casing would corrupt a value that really is ``"TRUE"``.
-        """
-        cfg = NixlBackendConfig({"plugin": {"posix": {"secret_key": "TRUE"}}})
-
-        self.assertEqual(cfg.get_backend_initparams("POSIX"), {"secret_key": "TRUE"})
-
-    def test_folding_a_stringified_bool_is_reported(self):
-        """Folding is a guess about a case-sensitive value, so it cannot be silent."""
-        cfg = NixlBackendConfig({"plugin": {"posix": {"use_gds": "True"}}})
-
-        with self.assertLogs(_UTILS_LOGGER, level="WARNING") as logs:
-            initparams = cfg.get_backend_initparams("POSIX")
-
-        self.assertEqual(initparams, {"use_gds": "true"})
-        self.assertTrue(any("use_gds" in line for line in logs.output))
+    def test_opaque_strings_are_preserved_without_logging(self):
+        for value in ("True", "False", "TRUE"):
+            with self.subTest(value=value):
+                cfg = NixlBackendConfig({"plugin": {"obj": {"secret_key": value}}})
+                with self.assertNoLogs(_UTILS_LOGGER, level="WARNING"):
+                    self.assertEqual(
+                        cfg.get_backend_initparams("OBJ"), {"secret_key": value}
+                    )
 
     def test_plugin_selector_is_not_forwarded_to_the_plugin(self):
         """``active`` picks the plugin for SGLang; no NIXL plugin declares it, so

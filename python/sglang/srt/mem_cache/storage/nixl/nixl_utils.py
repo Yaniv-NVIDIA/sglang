@@ -65,23 +65,10 @@ def _parse_sglang_value(key: str, value):
         raise ValueError(f"{key} must be a number, got {value!r}") from None
 
 
-def _normalize_initparam(key: str, value) -> str:
-    # NIXL < 1.3.0 matches boolean options case-sensitively and ignores "True"
-    # (ai-dynamo/nixl#1595); lowercase is accepted by every version.
-    # TODO: remove the "True"/"False" folding once NIXL 1.3.0 is widely installed.
+def _normalize_initparam(value) -> str:
+    # Lowercase actual booleans for NIXL. Strings are opaque plugin values.
     if isinstance(value, bool):
         return "true" if value else "false"
-    # Only Python's bool repr is folded; any other casing is an opaque NIXL value.
-    if value in ("True", "False"):
-        logger.warning(
-            "NIXL extra-config: %s is the string %r, which NIXL < 1.3.0 compares "
-            "case-sensitively against its lowercase boolean options; sending %r "
-            "instead. Write a JSON boolean to make this unambiguous.",
-            key,
-            value,
-            value.lower(),
-        )
-        return value.lower()
     return str(value)
 
 
@@ -264,7 +251,7 @@ class NixlBackendConfig:
             # These keys are consumed by SGLang itself, not by NIXL plugins.
             if key in _SGLANG_NIXL_CONFIG_KEYS or key == _PLUGIN_SELECTOR_KEY:
                 continue
-            initparams[key] = _normalize_initparam(key, value)
+            initparams[key] = _normalize_initparam(value)
 
         return initparams
 

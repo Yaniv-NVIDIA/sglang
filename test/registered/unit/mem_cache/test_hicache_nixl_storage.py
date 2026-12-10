@@ -1757,6 +1757,7 @@ class TestNixlDirectIOPages(CustomTestCase):
     # whole blocks of neither 512 B nor 4 KiB; both pad to 7 blocks.
     PADDED_PAGE_BYTES = 7 * 4096
     HOST_PAGES = 160  # more than the 128 staging slots
+    SIMULATE_DIRECT_IO = True
 
     def setUp(self):
         # Each test owns its directory, including under parallel runs.
@@ -1791,8 +1792,12 @@ class TestNixlDirectIOPages(CustomTestCase):
             self.skipTest("NIXL not available")
         self.addCleanup(self.hicache.close)
         self.assertTrue(self.hicache.needs_page_alignment)
-        self.disk = _ODirectDisk()
-        self.hicache._batch_xfer = self.disk.transfer
+        if self.SIMULATE_DIRECT_IO:
+            # The simulated disk accepts aligned transfers independently of TMPDIR.
+            self.hicache.file_manager.direct_io_error = lambda addr, size: None
+            self.hicache.file_manager.direct_read_error = lambda addr, size: None
+            self.disk = _ODirectDisk()
+            self.hicache._batch_xfer = self.disk.transfer
 
     def _host_pools(self, allocator_type):
         """An MLA KV host pool (v1 path) and its DSA indexer pool (v2 path)."""
@@ -1925,9 +1930,10 @@ class TestNixlDirectIOPages(CustomTestCase):
 class TestNixlDirectIOPagesOnDisk(TestNixlDirectIOPages):
     """The same round trips through NIXL's POSIX plugin and real O_DIRECT files."""
 
+    SIMULATE_DIRECT_IO = False
+
     def setUp(self):
         super().setUp()
-        del self.hicache._batch_xfer
         probe = os.path.join(self.test_dir, "o_direct_probe")
         block = mmap.mmap(-1, 4096)
         try:
