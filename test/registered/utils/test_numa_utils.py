@@ -2,6 +2,7 @@ import ctypes
 import os
 import unittest
 from contextlib import ExitStack
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import torch
@@ -571,6 +572,11 @@ class TestStripMemoryArgs(unittest.TestCase):
             "--physcpubind=0,21,22",
         )
 
+    def test_strips_preferred_keeps_cpu(self):
+        self.assertEqual(
+            _strip_memory_args("--cpunodebind=0 --preferred=0"), "--cpunodebind=0"
+        )
+
     def test_no_membind_returns_unchanged(self):
         self.assertEqual(_strip_memory_args("--cpunodebind=0"), "--cpunodebind=0")
 
@@ -605,6 +611,28 @@ class TestConfigureSubprocessProbeFailure(unittest.TestCase):
             patch("sglang.srt.utils.numa_utils._create_numactl_executable"),
             patch("sglang.srt.utils.numa_utils._mp_set_executable"),
         ]
+
+    @patch.dict(os.environ, {"SGLANG_NUMA_BIND_V2": "1"})
+    @patch("sglang.srt.utils.numa_utils._can_set_mempolicy", return_value=True)
+    def test_required_hicache_prefers_automatic_node(self, _can_set_memory):
+        cases = [
+            (None, True, "required", "--preferred=0"),
+            ([0], True, "required", "--membind=0"),
+            (None, False, "required", "--membind=0"),
+            (None, True, "off", "--membind=0"),
+        ]
+        for explicit_nodes, hicache, mode, expected_policy in cases:
+            with self.subTest(explicit_nodes=explicit_nodes, hicache=hicache, mode=mode):
+                args = SimpleNamespace(
+                    numa_node=explicit_nodes, enable_hierarchical_cache=hicache
+                )
+                with ExitStack() as stack:
+                    mocks = [stack.enter_context(p) for p in self._common_patches()]
+                    stack.enter_context(envs.SGLANG_HUGEPAGE_MODE.override(mode))
+                    with self.assertLogs("sglang.srt.utils.numa_utils", level="WARNING"):
+                        with configure_subprocess(args, 0):
+                            pass
+                    mocks[2].assert_called_once_with(f"--cpunodebind=0 {expected_policy}")
 
     @patch.dict(
         os.environ,

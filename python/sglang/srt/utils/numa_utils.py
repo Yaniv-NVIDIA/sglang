@@ -35,6 +35,16 @@ def configure_subprocess(server_args: ServerArgs, gpu_id: int):
         if numa_node is not None:
             # _numactl_cpu_mem_args returns None (warn/raise) on empty CPU intersection (#26983).
             numactl_args = _numactl_cpu_mem_args(numa_node, gpu_id)
+            if (
+                numactl_args is not None
+                and server_args.numa_node is None
+                and getattr(server_args, "enable_hierarchical_cache", False)
+                and (envs.SGLANG_HUGEPAGE_MODE.get() or "").strip().lower() == "required"
+            ):
+                # The HiCache preflight counts hugepages across allowed nodes.
+                # Keep worker CPUs local and let the hugepage pool spill when
+                # the GPU-local node runs out. Honor explicitly selected nodes.
+                numactl_args = numactl_args.replace("--membind=", "--preferred=")
             if numactl_args is not None and not _can_set_mempolicy():
                 numactl_args = _strip_memory_args(numactl_args)
                 _log_cpu_only_binding(numa_node)
@@ -248,10 +258,11 @@ def _numactl_cpu_mem_args(node: int, gpu_id: int) -> Optional[str]:
 
 
 def _strip_memory_args(numactl_args: str) -> str:
-    """Return ``numactl_args`` with the ``--membind`` segment removed, keeping
-    only the CPU binding (``--cpunodebind`` / ``--physcpubind``)."""
+    """Remove the memory policy while preserving the CPU binding."""
     return " ".join(
-        token for token in numactl_args.split() if not token.startswith("--membind")
+        token
+        for token in numactl_args.split()
+        if not token.startswith(("--membind=", "--preferred="))
     )
 
 
