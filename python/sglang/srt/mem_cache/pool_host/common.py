@@ -239,43 +239,48 @@ def _cuda_host_register(
     chunk_limit_bytes = (
         max(envs.SGLANG_HICACHE_HOST_REGISTER_CHUNK_GB.get(), 1) * 1024**3
     )
-    # Preserve the legacy single-call behavior unless the caller provides a
-    # copy granularity. Splitting an unknown page-first layout at an arbitrary
-    # byte offset can make one cudaMemcpyBatchAsync span two registrations.
-    chunk_bytes = total
-    if registration_granularity_bytes is not None:
-        if registration_granularity_bytes <= 0:
-            raise ValueError(
-                "registration_granularity_bytes must be positive, got "
-                f"{registration_granularity_bytes}"
-            )
-        # Every internal boundary must align to both a complete copy unit and
-        # a hugepage. Rounding to either grid separately can break the other.
-        alignment_bytes = math.lcm(registration_granularity_bytes, hugepage_size or 1)
-        if alignment_bytes > chunk_limit_bytes:
-            raise ValueError(
-                "Host registration alignment exceeds the configured chunk limit: "
-                f"granularity={registration_granularity_bytes}, "
-                f"hugepage={hugepage_size}, alignment={alignment_bytes}, "
-                f"chunk_limit={chunk_limit_bytes}"
-            )
-        chunk_bytes = (chunk_limit_bytes // alignment_bytes) * alignment_bytes
+    if registration_granularity_bytes is not None and registration_granularity_bytes <= 0:
+        raise ValueError("registration_granularity_bytes must be positive")
+    # Every split preserves both the caller's copy unit and hugetlb alignment.
+    alignment_bytes = (
+        math.lcm(registration_granularity_bytes, hugepage_size or 1)
+        if registration_granularity_bytes is not None
+        else max(total, 1)
+    )
+    call_limit = min(chunk_limit_bytes, 512 * 1024**2)
+    # An indivisible copy unit may exceed the cap. Never split inside it.
+    chunk_bytes = max(alignment_bytes, call_limit // alignment_bytes * alignment_bytes)
     registered_ranges: list[tuple[int, int]] = []
+    def register_range(offset: int, size: int) -> None:
+        err = cudart.cudaHostRegister(base + offset, size, 0)
+        rc = int(err)
+        if rc == 0:
+            registered_ranges.append((base + offset, size))
+            return
+        # Registration errors can otherwise leak into an unrelated CUDA call.
+        try:
+            torch.cuda.synchronize()
+        except RuntimeError:
+            pass
+        split = size // 2 // alignment_bytes * alignment_bytes
+        if rc != 1 or split == 0 or size - split < alignment_bytes:
+            raise RuntimeError(
+                f"cudaHostRegister failed (rc={rc}, "
+                f"{cudart.cudaGetErrorString(err)}) at offset={offset} size={size}; "
+                "no smaller aligned registration is available"
+            )
+        logger.warning(
+            "cudaHostRegister failed at offset=%d size=%d; retrying aligned subranges",
+            offset, size,
+        )
+        register_range(offset, split)
+        register_range(offset + split, size - split)
+
     try:
         offset = 0
         while offset < total:
             size = min(chunk_bytes, total - offset)
-            ptr = base + offset
-            err = cudart.cudaHostRegister(ptr, size, 0)
-            rc = int(err)
-            if rc != 0:
-                raise RuntimeError(
-                    f"cudaHostRegister failed (rc={rc}, "
-                    f"{cudart.cudaGetErrorString(err)}) at offset={offset} size={size} "
-                    f"(total={total}, chunk_limit={chunk_bytes}); host buffer is not "
-                    f"pinned and device transfers may silently return stale data."
-                )
-            registered_ranges.append((ptr, size))
+            register_range(offset, size)
             offset += size
 
         # Keep the exact registration bases alive with the tensor. CUDA requires

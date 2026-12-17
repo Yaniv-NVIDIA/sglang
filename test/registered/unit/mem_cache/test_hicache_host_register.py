@@ -73,6 +73,11 @@ class _FakeCudart:
 
 
 class TestHiCacheHostRegister(unittest.TestCase):
+    def setUp(self):
+        synchronize = mock.patch.object(torch.cuda, "synchronize")
+        synchronize.start()
+        self.addCleanup(synchronize.stop)
+
     def _hip_non_userptr(self):
         return (
             mock.patch.object(host_common, "_is_hip", True),
@@ -521,15 +526,12 @@ class TestHiCacheHostRegister(unittest.TestCase):
                 registration_granularity_bytes=page_copy_bytes,
             )
 
-        aligned_chunk = 900 * mib
-        self.assertLessEqual(aligned_chunk, gib)
+        aligned_chunk = 300 * mib
+        self.assertLessEqual(aligned_chunk, 512 * mib)
         self.assertEqual(
             cudart.registrations,
-            [
-                (base, aligned_chunk, 0),
-                (base + aligned_chunk, aligned_chunk, 0),
-                (base + 2 * aligned_chunk, 700 * mib, 0),
-            ],
+            [(base + i * aligned_chunk, aligned_chunk, 0) for i in range(8)]
+            + [(base + 8 * aligned_chunk, 100 * mib, 0)],
         )
         for ptr, _, _ in cudart.registrations:
             self.assertEqual((ptr - base) % page_copy_bytes, 0)
@@ -581,22 +583,55 @@ class TestHiCacheHostRegister(unittest.TestCase):
             ),
             mock.patch.object(torch.cuda, "cudart", return_value=cudart),
         ):
-            # lcm(2 MiB, 513 MiB) = 1026 MiB exceeds the 1 GiB chunk limit.
-            with self.assertRaises(ValueError):
-                register(513)
+            # An indivisible aligned copy unit can exceed the configured cap.
+            oversized_unit = register(513)
             # lcm(2 MiB, 301 MiB) = 602 MiB fits: chunks keep both grids.
             lcm_aligned = register(301)
-            # A page-multiple granularity keeps the same grid.
+            # A page-multiple granularity fits below the 512 MiB cap.
             page_multiple = register(300)
 
         self.assertEqual([s for _, s, _ in lcm_aligned], [602 * mib] * 5 + [66 * mib])
         self.assertEqual(
-            [s for _, s, _ in page_multiple], [900 * mib] * 3 + [376 * mib]
+            [s for _, s, _ in page_multiple], [300 * mib] * 10 + [76 * mib]
         )
-        for registrations in (lcm_aligned, page_multiple):
+        self.assertEqual(
+            [size for _, size, _ in oversized_unit],
+            [1026 * mib, 1026 * mib, 1024 * mib],
+        )
+        for registrations in (oversized_unit, lcm_aligned, page_multiple):
             for ptr, size, _ in registrations:
                 self.assertEqual((ptr - base) % two_mib, 0)
                 self.assertEqual(size % two_mib, 0)
+
+    def test_failed_call_retries_on_both_alignment_grids(self):
+        mib = 1024**2
+        base_address = 0x10000000
+        buffer = _FakeBuffer(base_address, 1024 * mib)
+        cudart = _FakeCudart(fail_on_registration=1)
+        with (
+            mock.patch.object(host_common, "tensor_uses_hugepage", return_value=True),
+            envs.SGLANG_HUGEPAGE_SIZE.override("2MB"),
+            mock.patch.object(torch.cuda, "cudart", return_value=cudart),
+        ):
+            _cuda_host_register(buffer, registration_granularity_bytes=6 * mib)
+        ranges = getattr(buffer, host_common._CUDA_HOST_REGISTERED_RANGES_ATTR)
+        self.assertEqual(sum(size for _, size in ranges), 1024 * mib)
+        for pointer, _, _ in cudart.registrations:
+            self.assertEqual((pointer - base_address) % (6 * mib), 0)
+            self.assertEqual((pointer - base_address) % (2 * mib), 0)
+
+    def test_indivisible_failed_copy_unit_rolls_back(self):
+        mib = 1024**2
+        base_address = 0x10000000
+        buffer = _FakeBuffer(base_address, 3 * 600 * mib)
+        cudart = _FakeCudart(fail_on_registration=2)
+        with (
+            mock.patch.object(torch.cuda, "cudart", return_value=cudart),
+            self.assertRaisesRegex(RuntimeError, "no smaller aligned registration"),
+        ):
+            _cuda_host_register(buffer, registration_granularity_bytes=600 * mib)
+        self.assertEqual(cudart.unregistrations, [base_address])
+        self.assertEqual(len(cudart.registrations), 2)
 
     def test_null_pinned_allocation_raises(self):
         """On XPU a null pinned buffer must fail at allocation, not at first transfer."""
