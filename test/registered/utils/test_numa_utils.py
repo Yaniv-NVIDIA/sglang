@@ -622,17 +622,23 @@ class TestConfigureSubprocessProbeFailure(unittest.TestCase):
             (None, True, "off", "--membind=0"),
         ]
         for explicit_nodes, hicache, mode, expected_policy in cases:
-            with self.subTest(explicit_nodes=explicit_nodes, hicache=hicache, mode=mode):
+            with self.subTest(
+                explicit_nodes=explicit_nodes, hicache=hicache, mode=mode
+            ):
                 args = SimpleNamespace(
                     numa_node=explicit_nodes, enable_hierarchical_cache=hicache
                 )
                 with ExitStack() as stack:
                     mocks = [stack.enter_context(p) for p in self._common_patches()]
                     stack.enter_context(envs.SGLANG_HUGEPAGE_MODE.override(mode))
-                    with self.assertLogs("sglang.srt.utils.numa_utils", level="WARNING"):
+                    with self.assertLogs(
+                        "sglang.srt.utils.numa_utils", level="WARNING"
+                    ):
                         with configure_subprocess(args, 0):
                             pass
-                    mocks[2].assert_called_once_with(f"--cpunodebind=0 {expected_policy}")
+                    mocks[2].assert_called_once_with(
+                        f"--cpunodebind=0 {expected_policy}"
+                    )
 
     @patch.dict(
         os.environ,

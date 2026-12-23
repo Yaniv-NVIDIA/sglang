@@ -2236,6 +2236,9 @@ class UnifiedRadixCache(BasePrefixCache):
             for node_id in action.node_ids:
                 self.buffer_pipeline.enqueue_backup_intent(node_id)
             return 0
+        if write_back and self.enable_storage:
+            # L3 lookup needs the contiguous prefix, even on eviction.
+            action = self.tree_core.build_backup_kv_action(action.node_ids[-1])
         written = 0
         for node_id in action.node_ids:
             device_value, comp_xfers = self.tree_core.build_backup_spec(node_id)
@@ -2257,6 +2260,9 @@ class UnifiedRadixCache(BasePrefixCache):
             self._track_write_through_node(
                 node_id, lock_params, publish_node_ids=publish_node_ids
             )
+            if write_back and node_id != action.node_ids[-1]:
+                # Finish ancestor copies before taking more eviction victims.
+                self.writing_check(write_back=True)
             written = len(host_indices)
         return written
 
