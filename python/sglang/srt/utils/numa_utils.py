@@ -39,7 +39,8 @@ def configure_subprocess(server_args: ServerArgs, gpu_id: int):
                 numactl_args is not None
                 and server_args.numa_node is None
                 and getattr(server_args, "enable_hierarchical_cache", False)
-                and (envs.SGLANG_HUGEPAGE_MODE.get() or "").strip().lower() == "required"
+                and (envs.SGLANG_HUGEPAGE_MODE.get() or "").strip().lower()
+                == "required"
             ):
                 # The HiCache preflight counts hugepages across allowed nodes.
                 # Keep worker CPUs local and let the hugepage pool spill when
